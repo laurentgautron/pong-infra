@@ -1,8 +1,7 @@
 name: deploiement
 on: 
-  repository_dispatch:
-    branches:
-      - main
+  workflow_call:
+  workflow_dispatch:
 
 jobs:
   deploy:
