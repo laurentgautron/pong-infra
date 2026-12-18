@@ -1,11 +1,69 @@
-name: deploiement
-on: 
-  workflow_call:
+name: Deploy to VPS
+
+
+on:
   workflow_dispatch:
+    inputs:
+      source:
+        description: 'Who triggered the deploy'
+        required: true
+        type: string
 
 jobs:
   deploy:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
+
     steps:
-      - name: déploiement
-        run: echo "déploiement réussi"
+      - name: Checkout infra repo
+        uses: actions/checkout@v6.0.1
+
+      - name: Setup SSH
+        env:
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_SSH_PASSPHRASE: ${{ secrets.VPS_SSH_PASSPHRASE }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/id_rsa
+          chmod 600 ~/.ssh/id_rsa
+          eval "$(ssh-agent -a "$RUNNER_TEMP/ssh-agent.sock" -s)"
+          echo "SSH_AUTH_SOCK=$SSH_AUTH_SOCK" >> "$GITHUB_ENV"
+          printf '%s\n' '#!/bin/sh' 'printf "%s\n" "$VPS_SSH_PASSPHRASE"' > "$RUNNER_TEMP/ssh-askpass"
+          chmod 700 "$RUNNER_TEMP/ssh-askpass"
+          SSH_ASKPASS="$RUNNER_TEMP/ssh-askpass" SSH_ASKPASS_REQUIRE=force timeout 15s ssh-add ~/.ssh/id_rsa < /dev/null
+          ssh-keyscan -H ${{ secrets.VPS_HOST }} >> ~/.ssh/known_hosts
+      - name: Debug VPS host
+        run: |
+          echo "USER=${{ secrets.VPS_USER }}"
+          echo "HOST=${{ secrets.VPS_HOST }}"
+      - name: Deploy on VPS
+        run: |
+          ssh -o BatchMode=yes ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }} << 'EOF'
+            set -e
+
+            cd "$HOME/Pong-infra"
+            git pull --ff-only origin main
+
+            echo "🚀 Deploy triggered by: ${{ github.event.inputs.source }}"
+
+            if [ "${{ github.event.inputs.source }}" = "frontend" ]; then
+              echo "🔄 Updating frontend..."
+              cd frontend
+              git pull origin main
+              cd ..
+            fi
+
+            if [ "${{ github.event.inputs.source }}" = "backend" ]; then
+              echo "🔄 Updating backend..."
+              cd backend
+              git pull origin main
+              cd ..
+            fi
+
+            echo "🐳 Docker compose build & up"
+            sudo docker compose -p pong-infra up -d --build --wait --wait-timeout 180 || {
+              sudo docker compose -p pong-infra logs --tail 80 backend
+              exit 1
+            }
+
+            echo "✅ Deployment finished"
+          EOF
